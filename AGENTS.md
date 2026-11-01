@@ -19,7 +19,7 @@
 - `bun run type-check` — проверка типов приложения и API-клиента.
 - `bun run lint` — ESLint.
 - `bun run build` — production-сборка и PWA-файлы.
-- `docker compose up --build` — сборка и запуск production-контейнера.
+- `docker compose run --build --rm web` — собрать приложение и экспортировать production-файлы в `dist/` для внешнего Caddy.
 
 Тесты приложения находятся в `src/__tests__/`, тесты API-клиента — в `packages/transperm-api/tests/`.
 

@@ -24,13 +24,13 @@ bun run dev
 
 ## Docker
 
-Для запуска production-сборки нужны Docker и Docker Compose:
+Для production-развёртывания нужны Docker и Docker Compose. Compose собирает PWA и копирует статические файлы в `./dist/`; HTTP-сервер и опубликованные порты не запускаются. На сервере настройте Caddy раздавать `dist/` с fallback на `index.html`.
 
 ```sh
-docker compose up --build
+docker compose run --build --rm web
 ```
 
-Откройте `http://localhost:8080`. Внешний порт меняется переменной `WEB_PORT` (по умолчанию `8080`); `docker compose down` останавливает приложение. В контейнере web-приложение раздаётся Nginx, отдельного API-сервера нет.
+После команды Caddy может обслуживать содержимое `dist/`. Повторный запуск обновляет сборку в каталоге.
 
 
 ## PWA
@@ -89,7 +89,7 @@ bun run lint
 - `packages/shared/` — общие типы и модели.
 - `packages/transperm-api/` — TypeScript-клиент транспортного API и его тесты.
 - `public/` — статические файлы, PWA-иконки и шрифт табло.
-- `Dockerfile`, `compose.yaml`, `docker/` — production-сборка и конфигурация Nginx.
+- `Dockerfile`, `compose.yaml` — сборка и экспорт production-файлов для внешнего Caddy.
 
 ## Лицензия
 
