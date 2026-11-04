@@ -8,15 +8,20 @@ import {
 
 const routeId = 'board-stop-cache-check'
 
-function getUpstreamUrl(input: RequestInfo | URL): URL {
+const APP_ORIGIN = 'https://board.example'
+const API_PATH_PREFIX = '/transperm-api/json/'
+
+function getApiUrl(input: RequestInfo | URL): URL {
   const requestUrl = input instanceof URL
     ? input.href
     : typeof input === 'string'
       ? input
       : input.url
-  const upstreamUrl = new URL(requestUrl).searchParams.get('url')
-  if (!upstreamUrl) throw new Error('Expected the GorTrans URL in the proxy request.')
-  return new URL(upstreamUrl)
+  const apiUrl = new URL(requestUrl, APP_ORIGIN)
+  if (apiUrl.origin !== APP_ORIGIN || !apiUrl.pathname.startsWith(API_PATH_PREFIX)) {
+    throw new Error(`Expected a same-origin API request under ${API_PATH_PREFIX}.`)
+  }
+  return apiUrl
 }
 
 describe('board stop metadata cache', () => {
@@ -26,15 +31,8 @@ describe('board stop metadata cache', () => {
     const requestedUrls: string[] = []
     let responseNumber = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const inputUrl = input instanceof URL
-        ? input.href
-        : typeof input === 'string'
-          ? input
-          : input.url
-      const proxyUrl = new URL(inputUrl)
-      const upstreamUrl = proxyUrl.searchParams.get('url')
-      if (!upstreamUrl) throw new Error('Expected the GorTrans URL in the proxy request.')
-      requestedUrls.push(upstreamUrl)
+      const apiUrl = getApiUrl(input)
+      requestedUrls.push(apiUrl.href)
 
       responseNumber += 1
       return new Response(JSON.stringify({
@@ -55,8 +53,8 @@ describe('board stop metadata cache', () => {
     expect(nextDate.directions[0]?.stops[0]?.stoppointName).toBe('Остановка 2')
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(requestedUrls.map((url) => new URL(url).pathname)).toEqual([
-      `/json/full-route/30.10.2026/${routeId}/`,
-      `/json/full-route/31.10.2026/${routeId}/`,
+      `/transperm-api/json/full-route/30.10.2026/${routeId}/`,
+      `/transperm-api/json/full-route/31.10.2026/${routeId}/`,
     ])
   })
 })
@@ -89,7 +87,7 @@ describe('board route catalog', () => {
     ]
     const requestedPaths: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      requestedPaths.push(getUpstreamUrl(input).pathname)
+      requestedPaths.push(getApiUrl(input).pathname)
       return new Response(JSON.stringify(routeTree), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -97,7 +95,7 @@ describe('board route catalog', () => {
     })
 
     const response = await getBoardRoutes(undefined, '2026-11-01')
-    expect(requestedPaths).toEqual(['/json/route-types-tree/01.11.2026/'])
+    expect(requestedPaths).toEqual(['/transperm-api/json/route-types-tree/01.11.2026/'])
 
     expect(response.transportTypes).toEqual([
       { transportTypeId: 0, name: 'Автобусы' },
@@ -143,12 +141,12 @@ describe('vehicle plate lookup', () => {
   it('matches Latin-typed Russian plates and returns the selected stop time', async () => {
     const requestedPaths: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const path = getUpstreamUrl(input).pathname
+      const path = getApiUrl(input).pathname
       requestedPaths.push(path)
-      if (path === '/json/get-moving-autos/-80-') {
+      if (path === '/transperm-api/json/get-moving-autos/-80-') {
         return new Response(JSON.stringify(movingAutos), { status: 200 })
       }
-      if (path === '/json/autos/1236') {
+      if (path === '/transperm-api/json/autos/1236') {
         return new Response(JSON.stringify({
           status: 'success',
           data: {
@@ -186,7 +184,10 @@ describe('vehicle plate lookup', () => {
       arrivalTime: '12:10:00',
       arrivalMinutes: 5,
     })
-    expect(requestedPaths).toEqual(['/json/get-moving-autos/-80-', '/json/autos/1236'])
+    expect(requestedPaths).toEqual([
+      '/transperm-api/json/get-moving-autos/-80-',
+      '/transperm-api/json/autos/1236',
+    ])
   })
 
   it('does not query vehicle details when the plate is absent from the selected route', async () => {

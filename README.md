@@ -60,7 +60,7 @@ bun run preview
 
 ## Данные
 
-Браузер использует TypeScript-клиент `@transport-board/transperm-api` через публичный CORS-прокси [cors.dev](https://cors.dev/):
+Браузер обращается к API по same-origin пути `/transperm-api/json`. Vite проксирует этот путь в разработке; в production Caddy должен использовать правило из [`caddy-transperm-api.caddy`](caddy-transperm-api.caddy) внутри site block. Запрос к серверу API выполняется со стороны прокси, поэтому публичный CORS-прокси и CORS-заголовки upstream не нужны.
 
 - `getRouteTypesTree(дата)` загружает доступные виды транспорта и маршруты.
 - `getFullRoute(дата, routeId)` загружает список остановок в двух направлениях. Селектор группирует остановки по прямому и обратному направлению; дата вычисляется в часовом поясе Перми (`Asia/Yekaterinburg`). Успешные списки остановок кэшируются в памяти открытой страницы по маршруту и дате.

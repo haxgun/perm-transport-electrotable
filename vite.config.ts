@@ -53,5 +53,12 @@ export default defineConfig({
   },
   server: {
     host: '0.0.0.0',
+    proxy: {
+      '/transperm-api': {
+        target: 'https://map.gortransperm.ru',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/transperm-api/, ''),
+      },
+    },
   },
 })

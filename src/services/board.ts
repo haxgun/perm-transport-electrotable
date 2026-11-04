@@ -11,8 +11,8 @@ import type {
   BoardTransportType,
 } from '@transport-board/shared'
 
-const CORS_PROXY_ENDPOINT = 'https://proxy.cors.dev/raw'
-const PROXY_TIMEOUT_MS = 30_000
+const API_BASE_URL = '/transperm-api/json'
+const API_REQUEST_TIMEOUT_MS = 30_000
 const boardStopsCache = new Map<string, BoardStopsResponse>()
 const permDateInputFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Yekaterinburg',
@@ -27,19 +27,12 @@ function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function proxyFetch(signal?: AbortSignal): typeof globalThis.fetch {
+function fetchWithSignal(signal?: AbortSignal): typeof globalThis.fetch {
   return (input, init) => {
-    const upstreamUrl = typeof input === 'string'
-      ? input
-      : input instanceof URL
-        ? input.href
-        : input.url
-    const proxyUrl = new URL(CORS_PROXY_ENDPOINT)
-    proxyUrl.searchParams.set('url', upstreamUrl)
     const signalForRequest = signal && init?.signal
       ? AbortSignal.any([signal, init.signal])
       : signal ?? init?.signal
-    return globalThis.fetch(proxyUrl, {
+    return globalThis.fetch(input, {
       ...init,
       signal: signalForRequest,
     })
@@ -47,7 +40,11 @@ function proxyFetch(signal?: AbortSignal): typeof globalThis.fetch {
 }
 
 function createTransPerm(signal?: AbortSignal): TransPerm {
-  return new TransPerm({ fetch: proxyFetch(signal), timeoutMs: PROXY_TIMEOUT_MS })
+  return new TransPerm({
+    baseUrl: API_BASE_URL,
+    fetch: fetchWithSignal(signal),
+    timeoutMs: API_REQUEST_TIMEOUT_MS,
+  })
 }
 
 export function getPermDateInputValue(date = new Date()): string {

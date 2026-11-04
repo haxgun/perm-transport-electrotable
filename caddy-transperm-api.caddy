@@ -1,0 +1,5 @@
+handle_path /transperm-api/* {
+    reverse_proxy https://map.gortransperm.ru {
+        header_up Host map.gortransperm.ru
+    }
+}
