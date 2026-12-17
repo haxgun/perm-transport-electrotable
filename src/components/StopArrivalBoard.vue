@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import type {
   BoardArrivalsResponse,
   BoardRoute,
@@ -9,22 +9,21 @@ import type {
   BoardTransportType,
 } from '@transport-board/shared'
 import { isUrgentArrival } from '@transport-board/shared'
-import { Bus, CalendarDays, Expand, MapPin, RotateCcw, Route, Search, Shrink } from '@lucide/vue'
+import { Expand, Shrink, SlidersHorizontal, Star, X, RotateCcw, ChevronDown, Settings2, Monitor, Moon, Sun, Check } from '@lucide/vue'
+import { useWorkspace, stopKey, type StopChoice } from '../stores/workspace'
+import { BOARD_TEXT_SCALES, useBoardSettingsStore } from '../stores/boardSettings'
+import ValueStepper from './ui/ValueStepper.vue'
+import RouteName from './RouteName.vue'
+import { matchArrivals, type ArrivalRow } from '../composables/arrivalIdentity'
+import { rowsThatFit, useArrivalPages } from '../composables/useArrivalPages'
 import PermClock from './PermClock.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import SearchableSelect from '@/components/ui/searchable-select/SearchableSelect.vue'
-import { Slider } from '@/components/ui/slider'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 
 const props = defineProps<{
+  updatedAt: Date | null
   transportTypes: BoardTransportType[]
   selectedTransportTypeId: number | null
   routes: BoardRoute[]
@@ -47,6 +46,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  choose: [choice: StopChoice]
   selectTransportType: [transportTypeId: number]
   selectRoute: [routeId: string]
   selectStop: [stopId: number]
@@ -69,8 +69,100 @@ const selectedStop = computed(() =>
   props.directions.flatMap((direction) => direction.stops)
     .find((stop) => stop.stoppointId === props.selectedStopId) ?? null,
 )
-const footerStopName = computed(() => selectedStop.value?.stoppointName ?? 'Остановка не выбрана')
-const footerDirection = computed(() => selectedStop.value?.note ?? '')
+const settings = useBoardSettingsStore()
+const workspace = useWorkspace()
+const themes = {
+  system: { name: 'Как в системе', icon: Monitor, next: 'light' },
+  light: { name: 'Светлая', icon: Sun, next: 'dark' },
+  dark: { name: 'Тёмная', icon: Moon, next: 'system' },
+} as const
+const theme = computed(() => themes[workspace.theme])
+const themeLabel = computed(() => `Тема «${theme.value.name}». Переключить на «${themes[theme.value.next].name}»`)
+
+
+watchEffect(() => {
+  document.documentElement.style.colorScheme = workspace.theme === 'system' ? 'light dark' : workspace.theme
+  const color = getComputedStyle(document.documentElement).backgroundColor
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color)
+})
+
+const current = computed<StopChoice | null>(() => {
+  if (!selectedStop.value || !props.selectedRouteId || props.selectedTransportTypeId === null) return null
+  const type = props.transportTypes.find(item => item.transportTypeId === props.selectedTransportTypeId)
+  return {
+    ...selectedStop.value,
+    transportTypeId: props.selectedTransportTypeId,
+    routeId: props.selectedRouteId,
+    transportName: type?.name ?? '',
+  }
+})
+const favorite = computed(() => {
+  const stop = current.value
+  return stop && workspace.favorites.some(item => stopKey(item) === stopKey(stop))
+})
+const updatedTime = computed(() => props.updatedAt?.toLocaleTimeString('ru-RU', {
+  timeZone: 'Asia/Yekaterinburg', hour: '2-digit', minute: '2-digit', second: '2-digit',
+}))
+function routeKey(routeId: string) {
+  return `${props.selectedTransportTypeId}:${routeId}`
+}
+const routeChoices = computed(() => {
+  const choices = new Map<string, { number: string, name: string }>()
+  for (const item of props.arrivals?.arrivals ?? []) {
+    choices.set(routeKey(item.routeId), { number: item.routeNumber, name: item.routeName })
+  }
+  // Keep the saved label available even when a hidden route has no current arrivals.
+  for (const [key, label] of Object.entries(settings.hiddenRoutes)) {
+    if (choices.has(key)) continue
+    const [number, ...name] = label.split(' · ')
+    choices.set(key, { number: number ?? '', name: name.join(' · ') })
+  }
+  return [...choices].map(([key, route]) => ({
+    key, ...route, enabled: !settings.hiddenRoutes[key],
+  }))
+})
+const enabledCount = computed(() => routeChoices.value.filter(route => route.enabled).length)
+
+let lastRowId = 0
+const forecast = computed<ArrivalRow[]>((previous) =>
+  matchArrivals(props.arrivals?.arrivals ?? [], previous ?? [], () => ++lastRowId),
+)
+function toggleSettings(event: MouseEvent) {
+  const toggle = () => {
+    settings.collapsed = !settings.collapsed
+    return nextTick()
+  }
+  if (event.detail && document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    document.startViewTransition(toggle)
+  } else {
+    void toggle()
+  }
+}
+
+function beforeLeave(element: Element) {
+  if (!element.hasAttribute('data-row')) return
+  const id = Number(element.getAttribute('data-row'))
+  if (!forecast.value.some(item => item.rowId === id)) element.classList.add('departing')
+}
+
+const visibleArrivals = computed(() => forecast.value.filter(item =>
+  item.vehiclePlate || !settings.hiddenRoutes[routeKey(item.routeId)],
+))
+const listSpace = ref<HTMLElement | null>(null)
+const rowMeasure = ref<HTMLElement | null>(null)
+const capacity = ref(1)
+watch([listSpace, rowMeasure], ([space, measure], _, onCleanup) => {
+  if (!space || !measure) return
+  const resize = () => {
+    capacity.value = rowsThatFit(space.getBoundingClientRect().height, measure.getBoundingClientRect().height)
+  }
+  const observer = new ResizeObserver(resize)
+  observer.observe(space)
+  observer.observe(measure)
+  onCleanup(() => observer.disconnect())
+  resize()
+}, { flush: 'post' })
+const { rows, page, pageCount } = useArrivalPages(visibleArrivals, capacity, () => settings.pageSeconds)
 const visibleRoutes = computed(() =>
   props.selectedTransportTypeId === null
     ? []
@@ -161,30 +253,6 @@ const screenElement = ref<HTMLElement | null>(null)
 const isFullscreen = ref(false)
 const fullscreenSupported = ref(false)
 const fullscreenError = ref('')
-const footerStopViewport = ref<HTMLElement | null>(null)
-const footerStopText = ref<HTMLElement | null>(null)
-const footerDirectionViewport = ref<HTMLElement | null>(null)
-const footerDirectionText = ref<HTMLElement | null>(null)
-const stopFooterOverflows = ref(false)
-const directionFooterOverflows = ref(false)
-let footerResizeObserver: ResizeObserver | undefined
-
-function updateFooterOverflow() {
-  const stopViewport = footerStopViewport.value
-  const stopText = footerStopText.value
-  stopFooterOverflows.value = Boolean(
-    stopViewport && stopText && stopText.scrollWidth > stopViewport.clientWidth,
-  )
-
-  const directionViewport = footerDirectionViewport.value
-  const directionText = footerDirectionText.value
-  directionFooterOverflows.value = Boolean(
-    footerDirection.value
-      && directionViewport
-      && directionText
-      && directionText.scrollWidth > directionViewport.clientWidth,
-  )
-}
 
 function updateFullscreenState() {
   isFullscreen.value = document.fullscreenElement === screenElement.value
@@ -269,13 +337,11 @@ function handleSearchDirectionChange(value: unknown) {
 function handlePlateSearch() {
   emit('searchVehicle', plateSearchQuery.value.trim())
 }
-function handleTextScaleChange(values: number[] | undefined) {
-  const value = values?.[0]
-  if (value !== undefined && Number.isInteger(value)) emit('changeTextScale', value)
-}
-
+const minuteForms = new Intl.PluralRules('ru')
 function formatMinutes(value: number): string {
-  return `${Math.max(0, Math.ceil(value))} мин`
+  const minutes = Math.max(0, Math.ceil(value))
+  const form = minuteForms.select(minutes)
+  return `${minutes} ${form === 'one' ? 'минута' : form === 'few' ? 'минуты' : 'минут'}`
 }
 
 function formatArrivalTime(value: string): string {
@@ -285,513 +351,401 @@ function formatArrivalTime(value: string): string {
 onMounted(() => {
   fullscreenSupported.value = document.fullscreenEnabled
     && typeof screenElement.value?.requestFullscreen === 'function'
-  if (typeof ResizeObserver !== 'undefined') {
-    footerResizeObserver = new ResizeObserver(updateFooterOverflow)
-    for (const element of [
-      footerStopViewport.value,
-      footerStopText.value,
-      footerDirectionViewport.value,
-      footerDirectionText.value,
-    ]) {
-      if (element) footerResizeObserver.observe(element)
-    }
-  }
-  updateFooterOverflow()
   updateFullscreenState()
   document.addEventListener('fullscreenchange', updateFullscreenState)
 })
 onUnmounted(() => {
   document.removeEventListener('fullscreenchange', updateFullscreenState)
-  footerResizeObserver?.disconnect()
 })
 </script>
 
 <template>
-  <section
-    class="w-full max-w-[1440px] rounded-[22px] border border-border bg-[var(--color-surface)] p-[clamp(16px,3vw,26px)] shadow-[var(--shadow-card)]"
-    aria-labelledby="arrival-board-heading"
-  >
-    <header class="mb-[18px] flex items-center justify-between gap-5 max-[700px]:flex-wrap max-[700px]:gap-[13px]">
-      <h1
-        id="arrival-board-heading"
-        class="m-0 flex min-w-0 flex-1 items-center gap-3 text-[clamp(18px,2.4vw,30px)] font-[750] tracking-[-0.045em]"
-      >
-        <img
-          src="/favicon.svg"
-          alt=""
-          width="48"
-          height="48"
-          class="h-12 w-12 shrink-0 rounded-xl max-[700px]:h-10 max-[700px]:w-10"
-        >
-        <span class="min-w-0">Электронное табло для Пермского транспорта</span>
-      </h1>
-      <Button
-        v-if="!isFullscreen"
-        type="button"
-        variant="outline"
-        size="lg"
-        class="min-h-11 gap-2 rounded-[11px] border-border bg-[var(--color-surface)] px-[14px] text-[13px] font-[650] text-[var(--color-text)] whitespace-nowrap hover:border-[var(--color-muted)] focus-visible:outline-2 focus-visible:outline-[var(--color-text)] focus-visible:outline-offset-2 max-[700px]:self-start"
-        aria-label="Открыть табло на весь экран"
-        :aria-pressed="isFullscreen"
-        :disabled="!fullscreenSupported"
-        :title="fullscreenSupported ? undefined : 'Полноэкранный режим недоступен в браузере'"
-        @click="toggleFullscreen"
-      >
-        <Expand :size="16" aria-hidden="true" />
-        <span>На весь экран</span>
-      </Button>
-    </header>
-    <p
-      v-if="fullscreenError"
-      class="mb-[18px] mt-[-8px] text-[13px] text-[#ff9d91]"
-      role="alert"
+  <div class="tools">
+    <Button
+      class="theme-toggle"
+      :aria-label="themeLabel"
+      :title="themeLabel"
+      @click="workspace.theme = theme.next"
     >
-      {{ fullscreenError }}
-    </p>
-    <div class="arrival-board__layout grid grid-cols-[minmax(0,1fr)_minmax(270px,330px)] items-start gap-[clamp(18px,3vw,32px)] max-[900px]:grid-cols-[minmax(0,1fr)]">
-      <div
-        ref="screenElement"
-        class="arrival-board__screen relative isolate overflow-hidden rounded-[calc(15px*var(--board-spacing-scale))] border border-[#292923] bg-[#070807] px-[calc(20px*var(--board-spacing-scale))] pb-[calc(10px*var(--board-spacing-scale))] pt-[calc(14px*var(--board-spacing-scale))] font-matrix text-[#e2e1da] shadow-[inset_0_0_28px_rgb(0_0_0_/_75%),0_9px_20px_rgb(15_16_13_/_16%)] before:pointer-events-none before:absolute before:inset-0 before:z-0 before:bg-[radial-gradient(circle,rgba(238,236,222,0.24)_0.7px,transparent_0.9px)] before:opacity-[0.38] before:content-[''] before:[background-size:4px_4px] after:pointer-events-none after:absolute after:inset-0 after:z-0 after:bg-[linear-gradient(0deg,transparent_50%,rgba(0,0,0,0.22)_50%)] after:opacity-50 after:content-[''] after:[background-size:100%_4px] max-[700px]:px-[calc(12px*var(--board-spacing-scale))] max-[700px]:pb-[calc(9px*var(--board-spacing-scale))] max-[700px]:pt-[calc(12px*var(--board-spacing-scale))] screen-fullscreen:flex screen-fullscreen:h-full screen-fullscreen:min-h-0 screen-fullscreen:w-full screen-fullscreen:max-w-none screen-fullscreen:flex-col screen-fullscreen:overflow-hidden screen-fullscreen:rounded-none screen-fullscreen:border-0 screen-fullscreen:p-[calc(clamp(16px,3vw,36px)*var(--board-spacing-scale))] screen-fullscreen:shadow-none"
-:aria-busy="isBusy"
-        :style="{ '--board-text-scale': textScale / 100, '--board-spacing-scale': textScale / 100 }"
-      >
+      <component :is="theme.icon" :key="workspace.theme" aria-hidden="true" />
+    </Button>
+    <Button
+      class="settings-toggle"
+      :aria-expanded="!settings.collapsed"
+      aria-controls="settings"
+      :aria-label="settings.collapsed ? 'Открыть настройки' : 'Свернуть настройки'"
+      @click="toggleSettings"
+    >
+      <SlidersHorizontal aria-hidden="true" /><span>Настройки</span>
+    </Button>
+  </div>
+  <div class="layout" :class="{ compact: settings.collapsed }">
+    <section
+      ref="screenElement"
+      class="board"
+      :aria-busy="isBusy"
+      :style="{ '--scale': textScale / 100 }"
+      aria-labelledby="stop-name"
+    >
+      <header>
+        <div>
+          <h2 :key="selectedStop?.stoppointId" id="stop-name">{{ selectedStop?.stoppointName ?? 'Ближайшие прибытия' }}</h2>
+          <p v-if="selectedStop?.note">{{ selectedStop.note }}</p>
+        </div>
+        <PermClock />
+        <div v-if="!isFullscreen && current" class="board-actions">
+          <Button
+            :aria-label="favorite ? 'Убрать из избранного' : 'Добавить в избранное'"
+            :title="favorite ? 'Убрать из избранного' : 'Добавить в избранное'"
+            @click="workspace.toggleFavorite(current)"
+          ><Star :key="String(favorite)" :fill="favorite ? 'var(--amber)' : 'none'" /></Button>
+        </div>
         <Button
-          v-if="isFullscreen"
-          type="button"
-          variant="ghost"
-          class="absolute right-[calc(clamp(8px,1vw,16px)*var(--board-spacing-scale))] top-[calc(clamp(8px,1vw,16px)*var(--board-spacing-scale))] z-10 grid h-[calc(44px*var(--board-spacing-scale))] w-[calc(44px*var(--board-spacing-scale))] place-items-center rounded-[calc(11px*var(--board-spacing-scale))] border border-white/20 bg-[rgb(7_8_7_/_90%)] p-0 text-[#e2e1da] hover:bg-[#20221e]"
-          aria-label="Выйти из полноэкранного режима"
-          title="Выйти из полноэкранного режима"
+          v-if="fullscreenSupported"
+          class="fullscreen"
+          :aria-label="isFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'"
+          :title="isFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'"
           @click="toggleFullscreen"
         >
-          <Shrink :size="20 * textScale / 100" aria-hidden="true" />
+          <Shrink v-if="isFullscreen" aria-hidden="true" />
+          <Expand v-else aria-hidden="true" />
         </Button>
-        <div
-          class="relative z-[1] grid grid-cols-[minmax(0,1fr)_calc(140px*var(--board-spacing-scale))] gap-[calc(16px*var(--board-spacing-scale))] border-b border-white/[0.12] pb-[calc(8px*var(--board-spacing-scale))] text-[calc(11px*var(--board-text-scale))] uppercase tracking-[0.08em] text-[#888a81] max-[700px]:grid-cols-[calc(40px*var(--board-spacing-scale))_minmax(0,1fr)_calc(108px*var(--board-spacing-scale))] max-[700px]:gap-[calc(8px*var(--board-spacing-scale))] max-[700px]:text-[calc(10px*var(--board-text-scale))] screen-fullscreen:pr-[calc(56px*var(--board-spacing-scale))] screen-fullscreen:pb-[calc(12px*var(--board-spacing-scale))] screen-fullscreen:text-[calc(14px*var(--board-text-scale))]"
-          aria-hidden="true"
-        >
-          <span class="max-[700px]:hidden">Маршрут и направление</span>
-          <span class="hidden max-[700px]:inline">Маршрут</span>
-          <span class="text-right">Прибытие</span>
+      </header>
+      <p v-if="fullscreenError" role="alert">{{ fullscreenError }}</p>
+      <p v-if="isLoading" class="message" role="status">Загружаем табло…</p>
+      <p v-else-if="error" class="message" role="alert">{{ error }}</p>
+      <p v-else-if="!arrivals" class="message">Выберите маршрут и остановку</p>
+      <template v-else>
+        <div class="columns" aria-hidden="true">
+          <span>Маршрут</span>
+          <span>Прибытие</span>
+        </div>
+        <div ref="listSpace" class="arrival-space" :style="{ '--capacity': capacity }">
+          <span ref="rowMeasure" aria-hidden="true" class="row-measure" />
+          <TransitionGroup
+            :key="page + '-' + capacity"
+            tag="ol"
+            name="trip"
+            aria-label="Ближайший транспорт на остановке"
+            @before-leave="beforeLeave"
+          >
+            <li
+              v-for="arrival in rows"
+              :key="arrival.rowId"
+              :data-row="arrival.rowId"
+            >
+              <span class="number">{{ arrival.routeNumber }}</span>
+              <div>
+                <RouteName :name="arrival.routeName" :page-seconds="pageCount > 1 ? settings.pageSeconds : undefined" />
+                <small v-if="arrival.vehiclePlate">Госномер {{ arrival.vehiclePlate }}</small>
+              </div>
+              <div class="eta">
+                <Transition name="minutes">
+                  <strong
+                    :key="formatMinutes(arrival.arrivalMinutes)"
+                    :class="{ soon: isUrgentArrival(arrival.arrivalMinutes) }"
+                  >
+                    <span :class="{ blink: Math.ceil(arrival.arrivalMinutes) === 5 }">{{ formatMinutes(arrival.arrivalMinutes) }}</span>
+                  </strong>
+                </Transition>
+                <time :datetime="arrival.arrivalTime">{{ formatArrivalTime(arrival.arrivalTime) }}</time>
+              </div>
+            </li>
+            <li v-if="!visibleArrivals.length" key="empty" class="message" role="status">
+              {{ arrivals.arrivals.length ? 'Все маршруты скрыты в настройках' : 'Нет данных о ближайших прибытиях' }}
+            </li>
+          </TransitionGroup>
+        </div>
+      </template>
+      <p v-if="arrivals && updatedTime && !error && !isLoading" class="updated">
+        <span v-if="pageCount > 1" class="page-count">
+          Страница {{ page + 1 }} из {{ pageCount }}
+          <span class="progress" aria-hidden="true">
+            <span :key="[page, pageCount, capacity, settings.pageSeconds].join('-')" :style="{ animationDuration: settings.pageSeconds + 's' }" />
+          </span>
+        </span>
+        <span><span class="updated-label">Обновлено </span><time aria-label="Последнее обновление" :datetime="updatedAt?.toISOString()">{{ updatedTime }}</time></span>
+      </p>
+    </section>
+    <aside id="settings" v-show="!settings.collapsed" aria-labelledby="arrival-board-settings-heading">
+      <div class="settings-heading">
+        <h2 id="arrival-board-settings-heading">Выбор остановки</h2>
+        <Settings2 aria-hidden="true" />
+      </div>
+      <div class="controls">
+        <details v-if="workspace.favorites.length" class="favorites">
+          <summary>
+            <Star aria-hidden="true" />
+            Избранное
+            <span>{{ workspace.favorites.length }}</span>
+            <ChevronDown aria-hidden="true" />
+          </summary>
+          <div
+            v-for="item in workspace.favorites"
+            :key="stopKey(item)"
+            class="shortcut"
+          >
+            <button
+              class="choose-favorite"
+              :aria-current="current && stopKey(item) === stopKey(current) ? 'true' : undefined"
+              :disabled="!routes.length || routesLoading"
+              @click="emit('choose', item)"
+            >
+              <span>{{ item.stoppointName }} <Check v-if="current && stopKey(item) === stopKey(current)" aria-hidden="true" /></span>
+              <small>{{ [item.transportName, item.note].filter(Boolean).join(' · ') }}</small>
+            </button>
+            <button
+              class="remove-favorite"
+              :aria-label="'Удалить из избранного ' + item.stoppointName"
+              title="Удалить из избранного"
+              @click="workspace.toggleFavorite(item)"
+            ><X aria-hidden="true" /></button>
+          </div>
+        </details>
+        <div>
+          <div class="segments" role="group" aria-label="Способ выбора транспорта">
+            <Button
+              :aria-pressed="selectionMode === 'manual'"
+              @click="handleSelectionModeChange('manual')"
+            >
+              Вручную
+            </Button>
+            <Button
+              :aria-pressed="selectionMode === 'search'"
+              @click="handleSelectionModeChange('search')"
+            >
+              Поиск
+            </Button>
+          </div>
         </div>
 
-        <p
-          v-if="isLoading"
-          class="relative z-[1] m-0 px-[calc(8px*var(--board-spacing-scale))] py-[calc(28px*var(--board-spacing-scale))] text-center text-[calc(18px*var(--board-text-scale))] text-[#c6c4bb]"
-          role="status"
-          aria-live="polite"
-        >
-          Загружаем табло…
-        </p>
-        <p
-          v-else-if="error"
-          class="relative z-[1] m-0 px-[calc(8px*var(--board-spacing-scale))] py-[calc(28px*var(--board-spacing-scale))] text-center text-[calc(18px*var(--board-text-scale))] text-[#ff9d91]"
-          role="alert"
-        >
-          {{ error }}
-        </p>
-        <p
-          v-else-if="arrivals && arrivals.arrivals.length === 0"
-          class="relative z-[1] m-0 px-[calc(8px*var(--board-spacing-scale))] py-[calc(28px*var(--board-spacing-scale))] text-center text-[calc(18px*var(--board-text-scale))] text-[#c6c4bb]"
-          role="status"
-        >
-          Сейчас нет данных о ближайшем транспорте на этой остановке.
-        </p>
-        <p
-          v-else-if="!arrivals"
-          class="relative z-[1] m-0 px-[calc(8px*var(--board-spacing-scale))] py-[calc(28px*var(--board-spacing-scale))] text-center text-[calc(18px*var(--board-text-scale))] text-[#c6c4bb]"
-        >
-          Выберите маршрут и остановку.
-        </p>
-        <ol
-          v-else
-          class="relative z-[1] m-0 max-h-[min(62vh,520px)] list-none overflow-y-auto p-0 [scrollbar-color:#55564d_#11120f] [scrollbar-width:thin] screen-fullscreen:flex-1 screen-fullscreen:min-h-0 screen-fullscreen:max-h-none"
-          aria-label="Ближайший транспорт на остановке"
-        >
-          <li
-            v-for="(arrival, index) in arrivals.arrivals"
-            :key="`${arrival.routeId}-${arrival.arrivalTime}-${index}`"
-            class="relative z-[1] grid min-h-[calc(54px*var(--board-spacing-scale))] grid-cols-[calc(48px*var(--board-spacing-scale))_minmax(0,1fr)_calc(140px*var(--board-spacing-scale))] items-center gap-[calc(16px*var(--board-spacing-scale))] border-b border-white/[0.08] max-[700px]:grid-cols-[calc(40px*var(--board-spacing-scale))_minmax(0,1fr)_calc(108px*var(--board-spacing-scale))] max-[700px]:gap-[calc(8px*var(--board-spacing-scale))] screen-fullscreen:min-h-[clamp(calc(60px*var(--board-spacing-scale)),7.5vh,calc(84px*var(--board-spacing-scale)))]"
+        <template v-if="selectionMode === 'manual'">
+          <div>
+            <Label for="transport-type-select">Вид транспорта</Label>
+            <select
+              id="transport-type-select"
+              :value="transportTypes.length ? selectedTransportTypeId ?? '' : ''"
+              :disabled="routesLoading || transportTypes.length === 0"
+              @change="handleTransportTypeChange(($event.target as HTMLSelectElement).value)"
+            >
+              <option disabled value="">Выберите транспорт</option>
+              <option
+                v-for="transportType in transportTypes"
+                :key="transportType.transportTypeId"
+                :value="String(transportType.transportTypeId)"
+              >
+                {{ transportType.name }} — {{ routeCountsByTransportType.get(transportType.transportTypeId) ?? 0 }}
+              </option>
+            </select>
+          </div>
+          <div>
+            <Label for="route-select">Маршрут</Label>
+            <SearchableSelect
+              id="route-select"
+              :model-value="selectedRouteId ?? undefined"
+              :options="manualRouteOptions"
+              :disabled="routesLoading || visibleRoutes.length === 0"
+              placeholder="Выберите маршрут"
+              search-placeholder="Номер или название маршрута"
+              ariaLabel="Выберите маршрут"
+              no-results-text="Маршрут не найден."
+              empty-text="Нет доступных маршрутов."
+              @update:model-value="handleRouteChange"
+            />
+          </div>
+          <div>
+            <Label for="stop-select">Остановка</Label>
+            <SearchableSelect
+              id="stop-select"
+              :model-value="selectedStopId === null ? undefined : String(selectedStopId)"
+              :options="manualStopOptions"
+              :disabled="routesLoading || stopsLoading || !hasStops"
+              placeholder="Выберите остановку"
+              search-placeholder="Название остановки"
+              ariaLabel="Выберите остановку"
+              no-results-text="Остановка не найдена."
+              empty-text="Нет доступных остановок."
+              @update:model-value="handleStopChange"
+            />
+          </div>
+        </template>
+
+        <template v-else>
+          <div>
+            <Label for="search-service-date">Дата</Label>
+            <Input
+              id="search-service-date"
+              type="date"
+              :value="searchDate"
+              @change="handleSearchDateChange"
+            />
+            <p>
+              Дата влияет на список маршрутов и остановок. Прогноз всегда на сегодня.
+            </p>
+          </div>
+
+          <div>
+            <div class="segments" role="group" aria-label="Поиск транспорта">
+              <Button
+                :aria-pressed="searchMethod === 'route-stop'"
+                @click="handleSearchMethodChange('route-stop')"
+              >
+                По маршруту
+              </Button>
+              <Button
+                :aria-pressed="searchMethod === 'plate'"
+                @click="handleSearchMethodChange('plate')"
+              >
+                По госномеру
+              </Button>
+            </div>
+          </div>
+
+          <div>
+            <Label for="search-route">Маршрут</Label>
+            <SearchableSelect
+              id="search-route"
+              :model-value="selectedSearchRouteValue"
+              :options="searchRouteOptions"
+              :disabled="routesLoading || routes.length === 0"
+              placeholder="Выберите маршрут"
+              search-placeholder="Номер или название маршрута"
+              ariaLabel="Маршрут"
+              no-results-text="На эту дату маршруты не найдены."
+              empty-text="Нет маршрутов на выбранную дату."
+              @update:model-value="handleSearchRouteChange"
+            />
+            <p
+              v-if="routesLoading"
+              role="status"
+            >
+              Загружаем маршруты на выбранную дату…
+            </p>
+          </div>
+
+          <div>
+            <Label for="search-direction">Направление</Label>
+            <select
+              id="search-direction"
+              :value="selectedSearchDirectionId ?? ''"
+              :disabled="stopsLoading || availableSearchDirections.length === 0"
+              @change="handleSearchDirectionChange(($event.target as HTMLSelectElement).value)"
+            >
+              <option disabled value="">Выберите направление</option>
+              <option
+                v-for="direction in availableSearchDirections"
+                :key="direction.direction"
+                :value="direction.direction"
+              >
+                {{ direction.label }}
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <Label for="search-stop">Остановка</Label>
+            <SearchableSelect
+              id="search-stop"
+              :model-value="selectedStopId === null ? undefined : String(selectedStopId)"
+              :options="searchStopOptions"
+              :disabled="stopsLoading || selectedSearchDirectionId === null"
+              placeholder="Выберите остановку"
+              search-placeholder="Название остановки"
+              ariaLabel="Остановка"
+              no-results-text="Остановки не найдены."
+              empty-text="В этом направлении нет остановок."
+              @update:model-value="handleSearchStopChange"
+            />
+            <p
+              v-if="selectedSearchDirectionId === null"
+            >
+              Сначала выберите направление.
+            </p>
+          </div>
+
+          <div
+            v-if="searchMethod === 'plate' && selectedStopId !== null"
           >
-            <span
-              class="text-[calc(30px*var(--board-text-scale))] font-bold leading-none text-[#f69d2c] [text-shadow:0_0_8px_rgba(246,157,44,0.24)] max-[700px]:text-[calc(22px*var(--board-text-scale))] screen-fullscreen:text-[clamp(calc(28px*var(--board-text-scale)),calc(2.6vw*var(--board-text-scale)),calc(38px*var(--board-text-scale)))]"
-            >{{ arrival.routeNumber }}</span>
-            <div class="grid min-w-0 gap-[calc(2px*var(--board-spacing-scale))]">
-              <span
-                class="overflow-hidden text-ellipsis whitespace-nowrap text-[calc(24px*var(--board-text-scale))] font-medium leading-[1.3] text-[#c8c8c0] max-[700px]:text-[calc(15px*var(--board-text-scale))] screen-fullscreen:text-[clamp(calc(20px*var(--board-text-scale)),calc(1.8vw*var(--board-text-scale)),calc(28px*var(--board-text-scale)))]"
-              >{{ arrival.routeName }}</span>
-              <span
-                v-if="arrival.vehiclePlate"
-                class="truncate text-[calc(14px*var(--board-text-scale))] text-[#9b9d94] max-[700px]:text-[calc(11px*var(--board-text-scale))]"
-              >Госномер: {{ arrival.vehiclePlate }}</span>
-            </div>
-            <span class="grid justify-items-end gap-0 text-right">
-              <strong
-                class="whitespace-nowrap text-[calc(24px*var(--board-text-scale))] font-[650] text-[#f0eee6] motion-reduce:animate-none max-[700px]:text-[calc(20px*var(--board-text-scale))] screen-fullscreen:text-[clamp(calc(24px*var(--board-text-scale)),calc(2.2vw*var(--board-text-scale)),calc(32px*var(--board-text-scale)))]"
-                :class="{ 'animate-arrival-blink': isUrgentArrival(arrival.arrivalMinutes) }"
-              >
-                {{ formatMinutes(arrival.arrivalMinutes) }}
-              </strong>
-              <time
-                class="text-[calc(18px*var(--board-text-scale))] text-[#8f9088] max-[700px]:text-[calc(12px*var(--board-text-scale))] screen-fullscreen:text-[clamp(calc(13px*var(--board-text-scale)),calc(1vw*var(--board-text-scale)),calc(16px*var(--board-text-scale)))]"
-                :datetime="arrival.arrivalTime"
-              >{{ formatArrivalTime(arrival.arrivalTime) }}</time>
-            </span>
-          </li>
-        </ol>
-
-        <footer class="relative z-[1] flex items-center justify-start gap-[calc(clamp(8px,1.2vw,16px)*var(--board-spacing-scale))] pt-[calc(16px*var(--board-spacing-scale))] text-[#e2e1da]">
-          <div class="flex min-w-0 flex-1 items-center gap-[calc(12px*var(--board-spacing-scale))]">
-            <span
-              ref="footerStopViewport"
-              :class="footerDirection ? '' : 'flex-1'"
-              :title="footerStopName"
-              class="min-w-0 overflow-hidden whitespace-nowrap text-[calc(26px*var(--board-text-scale))] font-extrabold max-[700px]:text-[calc(20px*var(--board-text-scale))] screen-fullscreen:text-[clamp(calc(22px*var(--board-text-scale)),calc(2vw*var(--board-text-scale)),calc(30px*var(--board-text-scale)))]"
+            <Label for="vehicle-plate-search">Поиск по госномеру</Label>
+            <Input
+              id="vehicle-plate-search"
+              type="search"
+              :value="plateSearchQuery"
+              placeholder="Например, Р749УС159"
+              autocomplete="off"
+              autocapitalize="characters"
+              aria-label="Государственный номер транспортного средства"
+              @input="updatePlateSearchQuery"
+              @keydown.enter.prevent="handlePlateSearch"
+            />
+            <p
+              v-if="!canSearchPlate"
             >
-              <span
-                class="inline-flex w-max whitespace-nowrap"
-                :class="{ 'animate-footer-marquee motion-reduce:animate-none': stopFooterOverflows }"
-              >
-                <span class="inline-flex shrink-0">
-                  <span ref="footerStopText" class="inline-block whitespace-nowrap">{{ footerStopName }}</span>
-                </span>
-                <span
-                  v-if="stopFooterOverflows"
-                  class="inline-flex shrink-0"
-                  aria-hidden="true"
-                >
-                  <span class="inline-block whitespace-nowrap">{{ footerStopName }}</span>
-                </span>
-              </span>
-            </span>
-            <span
-              ref="footerDirectionViewport"
-              v-show="footerDirection"
-              :title="footerDirection"
-              class="min-w-0 flex-1 overflow-hidden text-[calc(21px*var(--board-text-scale))] text-[#b1b1b1] max-[700px]:text-[calc(16px*var(--board-text-scale))] screen-fullscreen:text-[clamp(calc(22px*var(--board-text-scale)),calc(2vw*var(--board-text-scale)),calc(30px*var(--board-text-scale)))]"
+              Поиск по госномеру доступен только для текущей даты: API показывает движущийся транспорт.
+            </p>
+            <Button
+              class="find"
+              :disabled="!canSearchPlate || plateSearchLoading || plateSearchQuery.trim().length < 4"
+              @click="handlePlateSearch"
             >
-              <span
-                class="inline-flex w-max whitespace-nowrap"
-                :class="{ 'animate-footer-marquee motion-reduce:animate-none': directionFooterOverflows }"
-              >
-                <span class="inline-flex shrink-0 pr-[calc(48px*var(--board-spacing-scale))]">
-                  <span
-                    ref="footerDirectionText"
-                    class="inline-block whitespace-nowrap before:content-['·_']"
-                  >{{ footerDirection }}</span>
-                </span>
-                <span
-                  v-if="directionFooterOverflows"
-                  class="inline-flex shrink-0 pr-[calc(48px*var(--board-spacing-scale))]"
-                  aria-hidden="true"
-                >
-                  <span class="inline-block whitespace-nowrap before:content-['·_']">{{ footerDirection }}</span>
-                </span>
-              </span>
-            </span>
+              <span>{{ plateSearchLoading ? 'Ищем транспорт…' : 'Найти транспорт' }}</span>
+            </Button>
+            <p v-if="plateSearchError" role="alert">
+              {{ plateSearchError }}
+            </p>
           </div>
-          <PermClock
-            class="ml-auto shrink-0 text-[calc(24px*var(--board-text-scale))] font-bold tracking-[0.03em] text-[#f0eee6] max-[700px]:text-[calc(20px*var(--board-text-scale))] screen-fullscreen:text-[clamp(calc(22px*var(--board-text-scale)),calc(2vw*var(--board-text-scale)),calc(30px*var(--board-text-scale)))]"
-          />
-        </footer>
-      </div>
-      <aside class="rounded-2xl border border-border bg-[var(--color-bg)] p-[18px]" aria-labelledby="arrival-board-settings-heading">
-        <h2 id="arrival-board-settings-heading" class="mb-4 mt-0 text-base font-bold">
-          Настройки
-        </h2>
-        <div class="grid grid-cols-1 gap-[14px] max-[700px]:gap-2.5">
-          <div class="grid gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-            <span>Способ выбора транспорта</span>
-            <div class="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                :variant="selectionMode === 'manual' ? 'default' : 'outline'"
-                size="sm"
-                class="min-h-11 h-auto w-full whitespace-normal rounded-[11px] px-2 text-center text-[12px] font-semibold"
-                :aria-pressed="selectionMode === 'manual'"
-                @click="handleSelectionModeChange('manual')"
-              >
-                Вручную
-              </Button>
-              <Button
-                type="button"
-                :variant="selectionMode === 'search' ? 'default' : 'outline'"
-                size="sm"
-                class="min-h-11 h-auto w-full whitespace-normal rounded-[11px] px-2 text-center text-[12px] font-semibold"
-                :aria-pressed="selectionMode === 'search'"
-                @click="handleSelectionModeChange('search')"
-              >
-                Через поиск
-              </Button>
-            </div>
-          </div>
+        </template>
 
-          <template v-if="selectionMode === 'manual'">
-            <div class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-              <Label for="transport-type-select" class="flex items-center gap-1.5 text-[12px] font-[650]">
-                <Bus :size="14" aria-hidden="true" />
-                <span>Вид транспорта</span>
-              </Label>
-              <Select
-                :model-value="selectedTransportTypeId === null ? undefined : String(selectedTransportTypeId)"
-                :disabled="routesLoading || transportTypes.length === 0"
-                @update:model-value="handleTransportTypeChange"
+        <details v-if="routeChoices.length" class="route-filter">
+          <summary>
+            Маршруты на табло
+            <span>{{ enabledCount }} из {{ routeChoices.length }}</span>
+            <ChevronDown aria-hidden="true" />
+          </summary>
+          <div class="route-options">
+            <label v-for="route in routeChoices" :key="route.key">
+              <span class="route-badge">{{ route.number }}</span>
+              <span>{{ route.name }}</span>
+              <input
+                type="checkbox"
+                role="switch"
+                :checked="route.enabled"
+                @change="settings.toggleRoute(route.key, route.number + ' · ' + route.name)"
               >
-                <SelectTrigger
-                  id="transport-type-select"
-                  class="min-h-11 min-w-0 max-w-full rounded-[11px] bg-[var(--color-surface)] px-3 py-0 text-[13px] text-[var(--color-text)] max-[700px]:px-[9px] max-[700px]:pr-7 max-[700px]:text-[12px]"
-                  aria-label="Выберите вид транспорта"
-                >
-                  <SelectValue placeholder="Выберите транспорт" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem
-                    v-for="transportType in transportTypes"
-                    :key="transportType.transportTypeId"
-                    :value="String(transportType.transportTypeId)"
-                  >
-                    {{ transportType.name }} — {{ routeCountsByTransportType.get(transportType.transportTypeId) ?? 0 }}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-              <Label for="route-select" class="flex items-center gap-1.5 text-[12px] font-[650]">
-                <Route :size="14" aria-hidden="true" />
-                <span>Маршрут</span>
-                <span class="ml-auto text-[11px] font-normal text-[var(--color-muted)]">{{ visibleRoutes.length }}</span>
-              </Label>
-              <SearchableSelect
-                id="route-select"
-                :model-value="selectedRouteId ?? undefined"
-                :options="manualRouteOptions"
-                :disabled="routesLoading || visibleRoutes.length === 0"
-                placeholder="Выберите маршрут"
-                search-placeholder="Номер или название маршрута"
-                ariaLabel="Выберите маршрут"
-                no-results-text="Маршрут не найден."
-                empty-text="Нет доступных маршрутов."
-                @update:model-value="handleRouteChange"
-              />
-            </div>
-            <div class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-              <Label for="stop-select" class="flex items-center gap-1.5 text-[12px] font-[650]">
-                <MapPin :size="14" aria-hidden="true" />
-                <span>Остановка</span>
-              </Label>
-              <SearchableSelect
-                id="stop-select"
-                :model-value="selectedStopId === null ? undefined : String(selectedStopId)"
-                :options="manualStopOptions"
-                :disabled="routesLoading || stopsLoading || !hasStops"
-                placeholder="Выберите остановку"
-                search-placeholder="Название остановки"
-                ariaLabel="Выберите остановку"
-                no-results-text="Остановка не найдена."
-                empty-text="Нет доступных остановок."
-                @update:model-value="handleStopChange"
-              />
-            </div>
-          </template>
-
-          <template v-else>
-            <div class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-              <Label for="search-service-date" class="flex items-center gap-1.5 text-[12px] font-[650]">
-                <CalendarDays :size="14" aria-hidden="true" />
-                <span>Дата маршрута</span>
-              </Label>
-              <Input
-                id="search-service-date"
-                type="date"
-                :value="searchDate"
-                class="min-h-11 rounded-[11px] bg-[var(--color-surface)] text-[13px] text-[var(--color-text)]"
-                @change="handleSearchDateChange"
-              />
-              <p class="m-0 text-[11px] font-normal leading-relaxed text-[var(--color-muted)]">
-                Дата задаёт список маршрутов и остановок. Прибытия показываются по текущему прогнозу.
-              </p>
-            </div>
-
-            <div class="grid gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-              <span>Поиск транспорта</span>
-              <div class="grid grid-cols-2 gap-2">
-                <Button
-                  type="button"
-                  :variant="searchMethod === 'route-stop' ? 'default' : 'outline'"
-                  size="sm"
-                  class="min-h-11 h-auto w-full whitespace-normal rounded-[11px] px-2 text-center text-[12px] font-semibold"
-                  :aria-pressed="searchMethod === 'route-stop'"
-                  @click="handleSearchMethodChange('route-stop')"
-                >
-                  Маршрут и остановка
-                </Button>
-                <Button
-                  type="button"
-                  :variant="searchMethod === 'plate' ? 'default' : 'outline'"
-                  size="sm"
-                  class="min-h-11 h-auto w-full whitespace-normal rounded-[11px] px-2 text-center text-[12px] font-semibold"
-                  :aria-pressed="searchMethod === 'plate'"
-                  @click="handleSearchMethodChange('plate')"
-                >
-                  По госномеру
-                </Button>
-              </div>
-            </div>
-
-            <div class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-              <Label for="search-route" class="flex items-center gap-1.5 text-[12px] font-[650]">
-                <Route :size="14" aria-hidden="true" />
-                <span>Выбор маршрута</span>
-              </Label>
-              <SearchableSelect
-                id="search-route"
-                :model-value="selectedSearchRouteValue"
-                :options="searchRouteOptions"
-                :disabled="routesLoading || routes.length === 0"
-                placeholder="Выберите маршрут"
-                search-placeholder="Номер или название маршрута"
-                ariaLabel="Выбор маршрута"
-                no-results-text="На эту дату маршруты не найдены."
-                empty-text="Нет маршрутов на выбранную дату."
-                @update:model-value="handleSearchRouteChange"
-              />
-              <p
-                v-if="routesLoading"
-                class="m-0 text-[11px] font-normal text-[var(--color-muted)]"
-                role="status"
-              >
-                Загружаем маршруты на выбранную дату…
-              </p>
-            </div>
-
-            <div class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-              <Label for="search-direction" class="flex items-center gap-1.5 text-[12px] font-[650]">
-                <span>Выбор направления</span>
-              </Label>
-              <Select
-                :model-value="selectedSearchDirectionId ?? undefined"
-                :disabled="stopsLoading || availableSearchDirections.length === 0"
-                @update:model-value="handleSearchDirectionChange"
-              >
-                <SelectTrigger
-                  id="search-direction"
-                  class="min-h-11 min-w-0 max-w-full rounded-[11px] bg-[var(--color-surface)] px-3 py-0 text-[13px] text-[var(--color-text)] max-[700px]:px-[9px] max-[700px]:pr-7 max-[700px]:text-[12px]"
-                  aria-label="Выберите направление"
-                >
-                  <SelectValue placeholder="Сначала выберите маршрут" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem
-                    v-for="direction in availableSearchDirections"
-                    :key="direction.direction"
-                    :value="direction.direction"
-                  >
-                    {{ direction.label }}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-              <Label for="search-stop" class="flex items-center gap-1.5 text-[12px] font-[650]">
-                <MapPin :size="14" aria-hidden="true" />
-                <span>Выбор остановки</span>
-              </Label>
-              <SearchableSelect
-                id="search-stop"
-                :model-value="selectedStopId === null ? undefined : String(selectedStopId)"
-                :options="searchStopOptions"
-                :disabled="stopsLoading || selectedSearchDirectionId === null"
-                placeholder="Выберите остановку"
-                search-placeholder="Название остановки"
-                ariaLabel="Выбор остановки"
-                no-results-text="Остановки не найдены."
-                empty-text="В этом направлении нет остановок."
-                @update:model-value="handleSearchStopChange"
-              />
-              <p
-                v-if="selectedSearchDirectionId === null"
-                class="m-0 text-[11px] font-normal text-[var(--color-muted)]"
-              >
-                Сначала выберите направление.
-              </p>
-            </div>
-
-            <div
-              v-if="searchMethod === 'plate' && selectedStopId !== null"
-              class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]"
-            >
-              <Label for="vehicle-plate-search" class="flex items-center gap-1.5 text-[12px] font-[650]">
-                <Search :size="14" aria-hidden="true" />
-                <span>Поиск по госномеру</span>
-              </Label>
-              <Input
-                id="vehicle-plate-search"
-                type="search"
-                :value="plateSearchQuery"
-                placeholder="Например, Р749УС159"
-                autocomplete="off"
-                autocapitalize="characters"
-                class="min-h-11 rounded-[11px] bg-[var(--color-surface)] text-[13px] uppercase text-[var(--color-text)] placeholder:normal-case placeholder:text-[var(--color-muted)]"
-                aria-label="Государственный номер транспортного средства"
-                @input="updatePlateSearchQuery"
-                @keydown.enter.prevent="handlePlateSearch"
-              />
-              <p
-                v-if="!canSearchPlate"
-                class="m-0 text-[11px] font-normal text-[var(--color-muted)]"
-              >
-                Поиск по госномеру доступен только для текущей даты: API показывает движущийся транспорт.
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                class="min-h-11 w-full justify-center gap-2 rounded-[11px] border-border text-[13px] text-[var(--color-text)]"
-                :disabled="!canSearchPlate || plateSearchLoading || plateSearchQuery.trim().length < 4"
-                @click="handlePlateSearch"
-              >
-                <Search :size="16" aria-hidden="true" />
-                <span>{{ plateSearchLoading ? 'Ищем транспорт…' : 'Найти транспорт' }}</span>
-              </Button>
-              <p v-if="plateSearchError" class="m-0 text-[12px] font-normal text-[#b9382a]" role="alert">
-                {{ plateSearchError }}
-              </p>
-            </div>
-          </template>
-
-          <div class="grid min-w-0 gap-1.5 text-[12px] font-[650] text-[var(--color-muted)]">
-            <Label id="board-text-scale-label" class="flex items-center gap-1.5 text-[12px] font-[650]">
-              Масштаб текста и отступов
-            </Label>
-            <div class="flex items-center gap-3">
-              <Slider
-                id="board-text-scale"
-                :model-value="[textScale]"
-                :min="100"
-                :max="140"
-                :step="10"
-                thumb-aria-labelledby="board-text-scale-label"
-                class="min-w-0 flex-1 py-2"
-                @update:model-value="handleTextScaleChange"
-              />
-              <output class="min-w-10 text-right text-sm text-[var(--color-text)]" aria-live="polite">
-                {{ textScale }}%
-              </output>
-            </div>
+            </label>
           </div>
           <Button
-            type="button"
-            variant="outline"
-            class="min-h-11 w-full justify-center gap-2 rounded-[11px] border-border text-[13px] text-[var(--color-text)]"
-            aria-label="Сбросить выбор транспорта, маршрута и остановки"
-            :disabled="routesLoading || !hasSelection"
-            @click="emit('resetSelection')"
-          >
-            <RotateCcw :size="16" aria-hidden="true" />
-            <span>Сбросить выбор</span>
-          </Button>
+            v-if="enabledCount < routeChoices.length"
+            class="show-routes"
+            @click="settings.hiddenRoutes = {}"
+          >Показать все</Button>
+        </details>
+        <div class="display-options">
+          <ValueStepper
+            id="page-seconds"
+            v-model="settings.pageSeconds"
+            label="Смена страниц"
+            :values="[3, 5, 10, 15, 30, 60]"
+            unit=" с"
+          />
+          <ValueStepper
+            id="board-text-scale"
+            label="Масштаб табло"
+            :values="BOARD_TEXT_SCALES"
+            unit="%"
+            :model-value="textScale"
+            @update:model-value="emit('changeTextScale', $event)"
+          />
         </div>
-      </aside>
-    </div>
-  </section>
+        <Button
+          class="reset"
+          aria-label="Сбросить выбор транспорта, маршрута и остановки"
+          :disabled="routesLoading || !hasSelection"
+          @click="emit('resetSelection')"
+        >
+          <RotateCcw aria-hidden="true" /><span>Сбросить выбор</span>
+        </Button>
+      </div>
+    </aside>
+  </div>
 </template>

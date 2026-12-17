@@ -89,13 +89,12 @@ function updateSearchQuery(event: Event) {
       <Button
         :id="id"
         type="button"
-        variant="outline"
         :disabled="disabled"
         :aria-label="ariaLabel"
-        class="min-h-11 h-auto w-full min-w-0 justify-between gap-2 rounded-[11px] border-border bg-[var(--color-surface)] px-3 py-2 text-left text-[13px] font-normal text-[var(--color-text)] hover:bg-[var(--color-surface)] max-[700px]:px-[9px] max-[700px]:text-[12px]"
+        class="picker"
       >
-        <span class="min-w-0 truncate">{{ selectedOption?.label ?? placeholder }}</span>
-        <ChevronDown :size="16" class="shrink-0 text-[var(--color-muted)]" aria-hidden="true" />
+        <span class="picker-value">{{ selectedOption?.label ?? placeholder }}</span>
+        <ChevronDown :size="16" class="chevron" aria-hidden="true" />
       </Button>
     </PopoverTrigger>
     <PopoverPortal>
@@ -105,7 +104,7 @@ function updateSearchQuery(event: Event) {
         :side-offset="4"
         :collision-padding="12"
         :aria-label="ariaLabel"
-        class="z-50 grid w-[var(--reka-popover-trigger-width)] min-w-[min(18rem,calc(100vw-1.5rem))] max-w-[calc(100vw-1.5rem)] gap-2 rounded-xl border border-border bg-[var(--color-surface)] p-2 text-[var(--color-text)] shadow-lg"
+        class="menu"
       >
         <Input
           type="search"
@@ -113,25 +112,25 @@ function updateSearchQuery(event: Event) {
           :placeholder="searchPlaceholder"
           :aria-label="`Поиск: ${ariaLabel.toLocaleLowerCase('ru-RU')}`"
           autocomplete="off"
-          class="min-h-10 rounded-lg bg-[var(--color-surface)] text-[13px] text-[var(--color-text)] placeholder:text-[var(--color-muted)]"
+          class="filter"
           @input="updateSearchQuery"
         />
         <div
           v-if="filteredOptions.length > 0"
           role="listbox"
           :aria-label="ariaLabel"
-          class="grid max-h-60 gap-1 overflow-y-auto"
+          class="options"
         >
           <div
             v-for="group in groupedOptions"
             :key="group.label || 'ungrouped'"
             role="group"
             :aria-label="group.label || undefined"
-            class="grid gap-1"
+            class="option-group"
           >
             <p
               v-if="group.label"
-              class="m-0 px-2 pt-1 text-[11px] font-semibold text-[var(--color-muted)]"
+              class="group-title"
             >
               {{ group.label }}
             </p>
@@ -139,15 +138,13 @@ function updateSearchQuery(event: Event) {
               v-for="option in group.options"
               :key="option.value"
               type="button"
-              variant="ghost"
-              size="sm"
               role="option"
               :aria-selected="option.value === modelValue"
-              class="min-h-10 h-auto w-full justify-between gap-2 whitespace-normal rounded-lg px-2 py-2 text-left text-[12px] font-normal text-[var(--color-text)] hover:bg-[var(--color-bg)]"
+              class="option"
               @click="selectOption(option)"
             >
-              <span class="min-w-0 text-left leading-normal">{{ option.label }}</span>
-              <span class="flex shrink-0 items-center gap-1 text-[10px] text-[var(--color-muted)]">
+              <span class="option-label">{{ option.label }}</span>
+              <span class="detail">
                 {{ option.description }}
                 <Check
                   v-if="option.value === modelValue"
@@ -160,7 +157,7 @@ function updateSearchQuery(event: Event) {
         </div>
         <p
           v-else
-          class="m-0 px-2 py-3 text-center text-[12px] font-normal text-[var(--color-muted)]"
+          class="empty"
           role="status"
         >
           {{ normalizedQuery ? noResultsText : emptyText }}

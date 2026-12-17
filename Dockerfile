@@ -1,4 +1,6 @@
-FROM oven/bun:1.4.4 AS build
+FROM oven/bun:1.4.4 AS bun
+FROM node:24-bookworm-slim AS build
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 
 WORKDIR /app
 

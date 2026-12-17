@@ -21,3 +21,4 @@ bun-debug.log*
 .DS_Store
 Thumbs.db
 .idea/
+.astro/

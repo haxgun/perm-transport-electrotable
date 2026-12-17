@@ -17,6 +17,7 @@ import {
   getBoardStops,
   getPermDateInputValue,
 } from '../services/board'
+import type { StopChoice } from '../stores/workspace'
 import { useBoardSettingsStore } from '../stores/boardSettings'
 
 const ARRIVALS_REFRESH_INTERVAL_MS = 60_000
@@ -24,6 +25,8 @@ type SelectionMode = 'manual' | 'search'
 type SearchMethod = 'route-stop' | 'plate'
 
 const settingsStore = useBoardSettingsStore()
+const updatedAt = ref<Date | null>(null)
+const plateUpdatedAt = ref<Date | null>(null)
 settingsStore.normalizeTextScale()
 const {
   transportTypeId: selectedTransportTypeId,
@@ -69,6 +72,7 @@ const displayedArrivals = computed(() => {
 })
 
 function errorMessage(caught: unknown, fallback: string): string {
+  if (!navigator.onLine) return 'Нет подключения к интернету. Для прогноза нужна сеть.'
   if (caught instanceof TypeError) return 'Не удалось связаться с сервисом данных. Проверьте подключение.'
   return caught instanceof Error ? caught.message : fallback
 }
@@ -90,7 +94,10 @@ async function loadArrivals(stopId: number, transportTypeId: number, preserveCur
   arrivalsLoading.value = true
 
   try {
-    arrivals.value = await getBoardArrivals(stopId, transportTypeId, controller.signal)
+    const response = await getBoardArrivals(stopId, transportTypeId, controller.signal)
+    if (controller.signal.aborted) return
+    arrivals.value = response
+    updatedAt.value = new Date()
   } catch (caught) {
     if (controller.signal.aborted) return
     arrivalsError.value = errorMessage(caught, 'Не удалось загрузить ближайший транспорт.')
@@ -133,6 +140,13 @@ async function selectRoute(routeId: string, preferredStopId?: number, autoSelect
     const preferredStop = preferredStopId === undefined
       ? undefined
       : stops.find((stop) => stop.stoppointId === preferredStopId)
+    if (preferredStopId !== undefined && !preferredStop) {
+      stopsError.value = 'На этом маршруте больше нет выбранной остановки.'
+      return
+    }
+    if (selectionMode.value === 'search' && preferredStop) {
+      selectedSearchDirectionId.value = response.directions.find(dir => dir.stops.includes(preferredStop))?.direction ?? null
+    }
     const initialStop = preferredStop ?? (routeId === '80'
       ? stops.find((stop) => stop.stoppointId === 54700)
       : undefined)
@@ -146,6 +160,17 @@ async function selectRoute(routeId: string, preferredStopId?: number, autoSelect
   } finally {
     if (!controller.signal.aborted) stopsLoading.value = false
   }
+}
+
+function chooseStop(choice: StopChoice) {
+  const available = routes.value.some(route =>
+    route.routeId === choice.routeId && route.transportTypeId === choice.transportTypeId)
+  if (!available) {
+    stopsError.value = 'Маршрут недоступен на выбранную дату.'
+    return
+  }
+  settingsStore.setTransportType(choice.transportTypeId)
+  void selectRoute(choice.routeId, choice.stoppointId)
 }
 
 function selectTransportType(transportTypeId: number) {
@@ -199,6 +224,7 @@ function selectStop(stopId: number) {
   ) return
 
   clearPlateSearch()
+  stopsError.value = ''
   settingsStore.setStop(stopId)
   void loadArrivals(stopId, transportTypeId)
 }
@@ -262,7 +288,7 @@ function changeSearchDate(dateInput: string) {
   void loadRoutes(dateInput, false)
 }
 
-async function searchVehicleByPlate(plate: string) {
+async function searchVehicleByPlate(plate: string, refresh = false) {
   const routeId = selectedRouteId.value
   const transportTypeId = selectedTransportTypeId.value
   const stopId = selectedStopId.value
@@ -273,7 +299,7 @@ async function searchVehicleByPlate(plate: string) {
     || transportTypeId === null
     || stopId === null
   ) return
-  clearPlateSearch()
+  if (!refresh) clearPlateSearch()
   if (searchDate.value !== todayPermDate.value) {
     plateSearchError.value = 'Поиск по госномеру доступен только для текущей даты.'
     return
@@ -296,12 +322,15 @@ async function searchVehicleByPlate(plate: string) {
     )
     if (controller.signal.aborted) return
     if (!result) {
+      plateSearchResult.value = null
       plateSearchError.value = 'На выбранном маршруте не найден транспорт с этим госномером, прибывающий к выбранной остановке.'
       return
     }
+    plateUpdatedAt.value = new Date()
     plateSearchResult.value = result
   } catch (caught) {
     if (controller.signal.aborted) return
+    plateSearchResult.value = null
     plateSearchError.value = errorMessage(caught, 'Не удалось выполнить поиск по госномеру.')
   } finally {
     if (!controller.signal.aborted) plateSearchLoading.value = false
@@ -357,23 +386,39 @@ async function loadRoutes(dateInput: string, restoreSelection: boolean) {
 
 onMounted(() => {
   void loadRoutes(todayPermDate.value, true)
-  arrivalsRefreshTimer = window.setInterval(() => {
-    todayPermDate.value = getPermDateInputValue()
-    const stopId = selectedStopId.value
-    const transportTypeId = selectedTransportTypeId.value
-    if (
-      document.visibilityState !== 'visible'
-      || stopId === null
-      || transportTypeId === null
-      || arrivalsLoading.value
-      || plateSearchLoading.value
-      || plateSearchResult.value !== null
-    ) return
-
-    void loadArrivals(stopId, transportTypeId, true)
-  }, ARRIVALS_REFRESH_INTERVAL_MS)
+  arrivalsRefreshTimer = window.setInterval(refreshBoard, ARRIVALS_REFRESH_INTERVAL_MS)
+  document.addEventListener('visibilitychange', refreshBoard)
+  window.addEventListener('online', refreshBoard)
 })
+
+function refreshBoard() {
+  todayPermDate.value = getPermDateInputValue()
+  if (routesError.value && navigator.onLine && !document.hidden && !routesLoading.value) {
+    void loadRoutes(selectionMode.value === 'search' ? searchDate.value : todayPermDate.value, true)
+    return
+  }
+  const stopId = selectedStopId.value
+  const transportTypeId = selectedTransportTypeId.value
+  if (
+    document.visibilityState !== 'visible'
+    || stopId === null
+    || transportTypeId === null
+    || arrivalsLoading.value
+    || plateSearchLoading.value
+    || routesLoading.value || stopsLoading.value
+  ) return
+
+  const plate = plateSearchResult.value?.vehiclePlate
+  if (plate && todayPermDate.value === searchDate.value) {
+    void searchVehicleByPlate(plate, true)
+    return
+  }
+  if (plate) clearPlateSearch()
+  void loadArrivals(stopId, transportTypeId, true)
+}
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', refreshBoard)
+  window.removeEventListener('online', refreshBoard)
   if (arrivalsRefreshTimer !== null) window.clearInterval(arrivalsRefreshTimer)
   routesController?.abort()
   stopsController?.abort()
@@ -383,39 +428,39 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="grid min-h-screen w-full content-start justify-items-center bg-[var(--color-bg)] p-[clamp(12px,3vw,36px)]">
-    <StopArrivalBoard
-      :transport-types="transportTypes"
-      :selected-transport-type-id="selectedTransportTypeId"
-      :routes="routes"
-      :selected-route-id="selectedRouteId"
-      :directions="directions"
-      :selected-stop-id="selectedStopId"
-      :text-scale="textScale"
-      :arrivals="displayedArrivals"
-      :routes-loading="routesLoading"
-      :stops-loading="stopsLoading"
-      :arrivals-loading="arrivalsLoading"
-      :error="boardError"
-      :selection-mode="selectionMode"
-      :search-method="searchMethod"
-      :search-date="searchDate"
-      :selected-search-direction-id="selectedSearchDirectionId"
-      :can-search-plate="searchDate === todayPermDate"
-      :plate-search-loading="plateSearchLoading"
-      :plate-search-error="plateSearchError"
-      @select-transport-type="selectTransportType"
-      @select-route="selectRoute"
-      @select-stop="selectStop"
-      @reset-selection="resetSelection"
-      @change-text-scale="changeTextScale"
-      @change-selection-mode="changeSelectionMode"
-      @change-search-method="changeSearchMethod"
-      @change-search-date="changeSearchDate"
-      @select-search-route="selectSearchRoute"
-      @select-search-direction="selectSearchDirection"
-      @search-vehicle="searchVehicleByPlate"
-    />
-  </main>
+  <StopArrivalBoard
+    :updated-at="plateSearchResult ? plateUpdatedAt : updatedAt"
+    @choose="chooseStop"
+    :transport-types="transportTypes"
+    :selected-transport-type-id="selectedTransportTypeId"
+    :routes="routes"
+    :selected-route-id="selectedRouteId"
+    :directions="directions"
+    :selected-stop-id="selectedStopId"
+    :text-scale="textScale"
+    :arrivals="displayedArrivals"
+    :routes-loading="routesLoading"
+    :stops-loading="stopsLoading"
+    :arrivals-loading="arrivalsLoading"
+    :error="boardError"
+    :selection-mode="selectionMode"
+    :search-method="searchMethod"
+    :search-date="searchDate"
+    :selected-search-direction-id="selectedSearchDirectionId"
+    :can-search-plate="searchDate === todayPermDate"
+    :plate-search-loading="plateSearchLoading"
+    :plate-search-error="plateSearchError"
+    @select-transport-type="selectTransportType"
+    @select-route="selectRoute"
+    @select-stop="selectStop"
+    @reset-selection="resetSelection"
+    @change-text-scale="changeTextScale"
+    @change-selection-mode="changeSelectionMode"
+    @change-search-method="changeSearchMethod"
+    @change-search-date="changeSearchDate"
+    @select-search-route="selectSearchRoute"
+    @select-search-direction="selectSearchDirection"
+    @search-vehicle="searchVehicleByPlate"
+  />
 </template>
 

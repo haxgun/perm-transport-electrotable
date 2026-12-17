@@ -23,5 +23,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <time :datetime="now.toISOString()">{{ formattedTime }}</time>
+  <time :datetime="now.toISOString()" :aria-label="formattedTime" class="clock">
+    <span v-for="(digit, index) in formattedTime" :key="index" aria-hidden="true">
+      <Transition name="digit">
+        <span :key="digit">{{ digit }}</span>
+      </Transition>
+    </span>
+  </time>
 </template>

@@ -1,0 +1,36 @@
+---
+import HomeView from '../views/HomeView.vue'
+import '../styles/board.css'
+---
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f5f7" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Табло Перми" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="description" content="Поиск маршрутов и остановок, ближайшие прибытия автобусов и трамваев в Перми." />
+    <title>Табло Перми</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+  </head>
+  <body>
+    <main>
+      <h1>Табло Перми</h1>
+      <HomeView client:only="vue">
+        <p slot="fallback">Загружаем табло…</p>
+      </HomeView>
+      <noscript>Для показа прибытий включите JavaScript.</noscript>
+      <footer><a href="https://github.com/haxgun/perm-transport-electrotable">Проект на GitHub ↗</a></footer>
+    </main>
+    <script>
+      if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(console.error)
+      }
+    </script>
+  </body>
+</html>

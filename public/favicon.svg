@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img">
-  <title>Электронное табло для Пермского транспорта</title>
+  <title>Табло Перми</title>
   <rect x="3" y="3" width="58" height="58" rx="15" fill="#141512" stroke="#50524b" stroke-width="2"/>
   <rect x="9" y="10" width="46" height="44" rx="6" fill="#070807" stroke="#292b25" stroke-width="1.5"/>
   <path d="M13 22h38M13 35h38M13 47h38" stroke="#292b25" stroke-width="1"/>
