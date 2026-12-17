@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 
-const BOARD_TEXT_SCALES = [100, 110, 120, 130, 140] as const
+export const BOARD_TEXT_SCALES = [100, 110, 120, 130, 140] as const
 
 export type BoardTextScale = (typeof BOARD_TEXT_SCALES)[number]
 
@@ -10,12 +10,19 @@ function isBoardTextScale(value: number): value is BoardTextScale {
 
 export const useBoardSettingsStore = defineStore('board-settings', {
   state: () => ({
+    collapsed: false,
+    pageSeconds: 5,
+    hiddenRoutes: {} as Record<string, string>,
     transportTypeId: 0 as number | null,
     routeId: '80' as string | null,
     stoppointId: 54700 as number | null,
     textScale: 100 as BoardTextScale,
   }),
   actions: {
+    toggleRoute(id: string, label: string) {
+      if (this.hiddenRoutes[id]) delete this.hiddenRoutes[id]
+      else this.hiddenRoutes[id] = label
+    },
     setTransportType(transportTypeId: number) {
       this.$patch({ transportTypeId, routeId: null, stoppointId: null })
     },
@@ -37,6 +44,6 @@ export const useBoardSettingsStore = defineStore('board-settings', {
   },
   persist: {
     key: 'transport-board.selection.v1',
-    pick: ['transportTypeId', 'routeId', 'stoppointId', 'textScale'],
+    pick: ['pageSeconds', 'collapsed', 'hiddenRoutes', 'transportTypeId', 'routeId', 'stoppointId', 'textScale'],
   },
 })

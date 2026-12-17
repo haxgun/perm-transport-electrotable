@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp } from 'vue'
+import { createApp, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createPersistedState } from 'pinia-plugin-persistedstate'
 import { useBoardSettingsStore } from '../stores/boardSettings'
@@ -63,5 +63,21 @@ describe('persistent board settings', () => {
     settings.setTextScale(125)
 
     expect(settings.textScale).toBe(130)
+  })
+
+  it('restores the interval, route filters and collapsed panel', async () => {
+    const settings = useBoardSettingsStore()
+    expect(settings.pageSeconds).toBe(5)
+    settings.pageSeconds = 10
+    settings.collapsed = true
+    settings.toggleRoute('0:80', '80')
+    await nextTick()
+    activateFreshPinia()
+    const restored = useBoardSettingsStore()
+    expect(restored.pageSeconds).toBe(10)
+    expect(restored.collapsed).toBe(true)
+    expect(restored.hiddenRoutes).toEqual({ '0:80': '80' })
+    restored.toggleRoute('0:80', '80')
+    expect(restored.hiddenRoutes).toEqual({})
   })
 })
